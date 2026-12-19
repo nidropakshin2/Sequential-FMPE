@@ -1,5 +1,6 @@
 """Generate the StochVol posterior comparison used by the paper."""
 
+import csv
 import json
 from pathlib import Path
 
@@ -18,6 +19,7 @@ RESULTS = ROOT / "code" / "results"
 RESULTS_NEW = ROOT / "code" / "results_new"
 FIGURES = ROOT / "paper" / "src" / "images"
 PLOT_BUDGETS = (100, 1000, 10000)
+PLOT_REPLICATE = 0
 METHODS = {
     "SFMPE": "SFMPE",
     "SNPE_C": "SNPE-C",
@@ -34,7 +36,7 @@ POSTERIOR_SAMPLES = {
         / "all-tasks-sfmpe"
         / "benchmark"
         / "posterior_samples"
-        / "StochVol__SFMPE__10000__1__0.pt",
+        / f"StochVol__SFMPE__10000__1__{PLOT_REPLICATE}.pt",
         "#0072B2",
     ),
     "SNPE-C": (
@@ -42,11 +44,13 @@ POSTERIOR_SAMPLES = {
         / "stochvol-snpe-c"
         / "output"
         / "posterior_samples"
-        / "StochVol__SNPE_C__10000__1__0.pt",
+        / f"StochVol__SNPE_C__10000__1__{PLOT_REPLICATE}.pt",
         "#D55E00",
     ),
 }
+TRUE_THETA_PATH = RESULTS / "stochvol_true_theta.csv"
 PARAMETERS = (r"$\mu$", r"$\phi$", r"$\sigma$", r"$m$")
+THETA_COLUMNS = ("mu", "phi", "sigma", "m")
 
 
 def _read_jsonl(path: Path) -> list[dict]:
@@ -165,11 +169,42 @@ def _load_samples(path: Path) -> np.ndarray:
     return samples
 
 
+def _load_true_theta(path: Path, replicate: int) -> np.ndarray:
+    if not path.is_file():
+        raise FileNotFoundError(f"True parameter values not found: {path}")
+    with path.open(encoding="utf-8", newline="") as stream:
+        rows = [
+            row
+            for row in csv.DictReader(stream)
+            if row.get("task") == "StochVol"
+            and row.get("replicate") == str(replicate)
+        ]
+    if len(rows) != 1:
+        raise ValueError(
+            f"Expected one StochVol target for replicate {replicate} in {path}, "
+            f"got {len(rows)}"
+        )
+    try:
+        theta = np.asarray(
+            [float(rows[0][name]) for name in THETA_COLUMNS]
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(
+            f"Invalid StochVol target for replicate {replicate} in {path}"
+        ) from error
+    if not np.isfinite(theta).all():
+        raise ValueError(
+            f"Non-finite StochVol target for replicate {replicate} in {path}"
+        )
+    return theta
+
+
 def plot_stochvol_marginals() -> None:
     samples = {
         method: _load_samples(path)
         for method, (path, _) in POSTERIOR_SAMPLES.items()
     }
+    true_theta = _load_true_theta(TRUE_THETA_PATH, PLOT_REPLICATE)
     figure, axes = plt.subplots(1, 4, figsize=(11, 3.2))
 
     for parameter_index, (axis, parameter) in enumerate(
@@ -179,6 +214,12 @@ def plot_stochvol_marginals() -> None:
             [draws[:, parameter_index] for draws in samples.values()]
         )
         lower, upper = np.quantile(combined, (0.005, 0.995))
+        reference_values = [
+            true_theta[parameter_index],
+            *(draws[:, parameter_index].mean() for draws in samples.values()),
+        ]
+        lower = min(lower, *reference_values)
+        upper = max(upper, *reference_values)
         padding = max((upper - lower) * 0.08, 1e-6)
         x_values = np.linspace(lower - padding, upper + padding, 400)
 
@@ -187,6 +228,25 @@ def plot_stochvol_marginals() -> None:
             color = POSTERIOR_SAMPLES[method][1]
             axis.fill_between(x_values, density, color=color, alpha=0.2)
             axis.plot(x_values, density, color=color, linewidth=1.8, label=method)
+            axis.axvline(
+                draws[:, parameter_index].mean(),
+                color=color,
+                linestyle="--",
+                linewidth=1.4,
+                label=(
+                    f"Среднее posterior ({method})"
+                    if parameter_index == 0
+                    else "_nolegend_"
+                ),
+            )
+
+        axis.axvline(
+            true_theta[parameter_index],
+            color="#222222",
+            linestyle=":",
+            linewidth=1.6,
+            label="Истинное значение" if parameter_index == 0 else "_nolegend_",
+        )
 
         axis.set_title(parameter)
         axis.set_xlabel(parameter)
@@ -194,8 +254,8 @@ def plot_stochvol_marginals() -> None:
 
     axes[0].set_ylabel("Плотность")
     handles, labels = axes[0].get_legend_handles_labels()
-    figure.legend(handles, labels, loc="upper center", ncol=2, frameon=False)
-    figure.tight_layout(rect=(0, 0, 1, 0.88))
+    figure.legend(handles, labels, loc="upper center", ncol=3, frameon=False)
+    figure.tight_layout(rect=(0, 0, 1, 0.80))
     FIGURES.mkdir(parents=True, exist_ok=True)
     figure.savefig(FIGURES / "stochvol_posterior.png", dpi=300)
     plt.close(figure)

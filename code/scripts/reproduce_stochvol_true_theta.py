@@ -20,10 +20,9 @@ import numpy as np
 import torch
 import yaml
 
-CODE_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(CODE_ROOT / "src"))
-
 from sfmpe.tasks.StochVol import StochVolTask
+
+CODE_ROOT = Path(__file__).resolve().parents[1]
 
 DEFAULT_CONFIG = CODE_ROOT / "configs" / "benchmark.yaml"
 PARAMETERS = ("mu", "phi", "sigma", "m")
